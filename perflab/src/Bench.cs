@@ -26,7 +26,7 @@ internal static class Bench
     public struct Result
     {
         public bool valid;
-        public float avgFps, low1Fps, avgMs, maxMs;
+        public float avgFps, low1Fps, avgMs, maxMs, modCpuMs;
         public int avgBalls;
     }
 
@@ -62,6 +62,9 @@ internal static class Bench
     private static int captureStartGcCount;
     private static Vector3 captureStartPos;
     private static readonly List<int> ballSamples = new(20000);
+    private static readonly List<float> modMsSamples = new(20000);
+    private static int captureStartRaycasts;
+    private static int captureDrawCalls;
 
     private static string csvPath;
 
@@ -98,6 +101,8 @@ internal static class Bench
         {
             captured.Add(ms);
             ballSamples.Add(PerfLabPlugin.VisibleBallCount);
+            modMsSamples.Add(Prof.LastFrameMs);
+            captureDrawCalls += Prof.lastFrameDrawCalls;
             sampleTick?.Invoke();
         }
     }
@@ -161,6 +166,9 @@ internal static class Bench
 
         captured.Clear();
         ballSamples.Clear();
+        modMsSamples.Clear();
+        captureDrawCalls = 0;
+        captureStartRaycasts = PerfLabPlugin.TotalRaycastsEver;
         captureStartMemory = GC.GetTotalMemory(false);
         captureStartGcCount = GC.CollectionCount(0);
         captureStartPos = PerfLabPlugin.FocalPoint;
@@ -208,15 +216,28 @@ internal static class Bench
         }
         if (ballSamples.Count > 0) avgBalls /= ballSamples.Count;
 
+        float modMsAvg = 0f, modMsMax = 0f;
+        for (int i = 0; i < modMsSamples.Count; i++)
+        {
+            modMsAvg += modMsSamples[i];
+            if (modMsSamples[i] > modMsMax) modMsMax = modMsSamples[i];
+        }
+        if (modMsSamples.Count > 0) modMsAvg /= modMsSamples.Count;
+
+        int raycastsDuringSample = PerfLabPlugin.TotalRaycastsEver - captureStartRaycasts;
+        float raycastsPerSec = raycastsDuringSample / Mathf.Max(0.001f, Tunables.benchSampleSeconds);
+        float drawCallsPerFrame = captureDrawCalls / (float)Mathf.Max(1, arr.Length);
+        long trisPerFrame = (long)avgBalls * MeshFactory.TriangleCount(Tunables.meshKind);
+
         float allocMb = (GC.GetTotalMemory(false) - captureStartMemory) / (1024f * 1024f);
         int gcRuns = GC.CollectionCount(0) - captureStartGcCount;
         float moved = Vector3.Distance(captureStartPos, PerfLabPlugin.FocalPoint);
 
-        lastResult = new Result { valid = true, avgFps = avgFps, low1Fps = low1, avgMs = avgMs, maxMs = maxMs, avgBalls = avgBalls };
+        lastResult = new Result { valid = true, avgFps = avgFps, low1Fps = low1, avgMs = avgMs, maxMs = maxMs, modCpuMs = modMsAvg, avgBalls = avgBalls };
 
         lastResultSummary =
-            $"{label}: {avgFps:F1} fps avg | 1% low {low1:F1} | {avgMs:F2} ms avg | " +
-            $"max {maxMs:F1} ms | {avgBalls} balls | {gcRuns} gc | moved {moved:F1} m";
+            $"{label}: {avgFps:F1} fps avg | 1% low {low1:F1} | mod cpu {modMsAvg:F2} ms | " +
+            $"max {maxMs:F1} ms | {avgBalls} balls | {raycastsPerSec:F0} rays/s | {gcRuns} gc | moved {moved:F1} m";
 
         PerfLabPlugin.Logger.LogInfo("[bench] " + lastResultSummary);
         if (moved > 1.0f)
@@ -257,7 +278,12 @@ internal static class Bench
         sb.Append(PerfLabPlugin.RaycastsLastRender).Append(',');
         sb.Append(PerfLabPlugin.LastScanMs.ToString("F2", inv)).Append(',');
         sb.Append(allocMb.ToString("F2", inv)).Append(',');
-        sb.Append(gcRuns);
+        sb.Append(gcRuns).Append(',');
+        sb.Append(modMsAvg.ToString("F4", inv)).Append(',');
+        sb.Append(modMsMax.ToString("F4", inv)).Append(',');
+        sb.Append(raycastsPerSec.ToString("F0", inv)).Append(',');
+        sb.Append(drawCallsPerFrame.ToString("F2", inv)).Append(',');
+        sb.Append(trisPerFrame);
 
         AppendCsv(sb.ToString());
     }
@@ -266,7 +292,8 @@ internal static class Bench
         "timestamp,runId,phase,label,scene,position,movedMeters,mode,range,spacing,maxPointsPerFrame,detectConcave," +
         "scalePercent,alphaPercent," + Tunables.FlagsCsvHeader + ",meshTris,sampleSeconds,frames," +
         "avgFps,low1Fps,low01Fps,avgMs,medianMs,maxMs,avgBalls,maxBalls,cachedColumns," +
-        "raycastsLastScan,lastScanMs,netAllocMB,gen0Collections";
+        "raycastsLastScan,lastScanMs,netAllocMB,gen0Collections," +
+        "modCpuMsAvg,modCpuMsMax,raycastsPerSec,drawCallsPerFrame,trianglesPerFrame";
 
     private static void AppendCsv(string row)
     {

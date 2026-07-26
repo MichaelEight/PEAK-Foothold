@@ -410,6 +410,7 @@ public partial class PerfLabPlugin : BaseUnityPlugin
         // Dev-tool keys work everywhere, including the main menu.
         CheckDevHotkeys();
         Bench.SampleFrame();
+        Prof.EndFrame();
 
         if (!IsScannableScene()) return;
 
@@ -456,6 +457,12 @@ public partial class PerfLabPlugin : BaseUnityPlugin
         // Without a character there is no sensible place to scan, and scanning around the world
         // origin would burn the entire raycast budget on nothing.
         if (!hasFocalPoint) return;
+
+        // The benchmark drives the scan centre on a fixed path instead of asking the player to
+        // walk one. Asking a human to "turn slowly" produced a different amount of movement in
+        // every sample - and on a slope, unintended sliding - so the load being measured was not
+        // the same load twice. This is identical on every run.
+        focalReferencePoint += Protocol.SyntheticOffset(range);
 
         CheckHotkeys();
         if (Tunables.mode == Mode.FadeAway) SetBallAlphas();
@@ -571,6 +578,8 @@ public partial class PerfLabPlugin : BaseUnityPlugin
     internal static int StandableBallCount =>
         nextFreeStandableMatrixIndex.Item1 * batchSize + nextFreeStandableMatrixIndex.Item2;
     internal static int RaycastsLastRender => overallTotalCallsLastRender;
+    /// <summary>Monotonic raycast-hit counter, so the benchmark can measure a rate over a window.</summary>
+    internal static int TotalRaycastsEver => totalRaycastsEver;
     internal static float LastScanMs => lastScanDurationMs;
     internal static Vector3 FocalPoint => focalReferencePoint;
     internal static string CurrentSceneName => currentScene.name ?? "(none)";

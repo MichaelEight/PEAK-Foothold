@@ -9,14 +9,17 @@ namespace FootholdPerfLab;
 /// <summary>
 /// The guided benchmark: one keypress runs the whole experiment.
 ///
-/// It picks a workload heavy enough to actually stress the mod, then measures every preset twice
-/// - once with the camera held still (isolates GPU cost) and once with the camera turning
-/// (exercises the scanner, which does almost no work when nothing moves). It tells the player what
-/// to do in large text on screen and restores their settings when it finishes or is aborted.
+/// Three things it deliberately does differently from a naive sweep:
 ///
-/// The two phases exist because they can disagree, and that disagreement *is* the answer: if the
-/// still phase separates the presets but the turning phase does not, the mod is GPU-bound and the
-/// CPU-side work is not worth doing. If it is the other way round, the raycast path is the ceiling.
+/// 1. It measures across a range of workloads, not one. A single density tells you nothing about
+///    scaling - and if that density is too light, every configuration reports the same number and
+///    looks like a null result rather than an unmeasured one.
+/// 2. It drives the scan centre itself on a fixed synthetic path rather than asking the player to
+///    move. A human "turning slowly" produces a different amount of movement every sample, and on
+///    a slope produces unintended sliding, so the load is not the same load twice.
+/// 3. It times the mod's own CPU work, not just frame rate. At moderate load the mod's cost is
+///    buried under the rest of the game, so two configurations can differ by 2x in their own cost
+///    and still report identical FPS.
 /// </summary>
 internal static class Protocol
 {
@@ -29,48 +32,76 @@ internal static class Protocol
     public static readonly List<string> resultLines = new();
     public static bool finished = false;
 
-    private const float WarmupSeconds = 2f;
-    private const float SampleSeconds = 8f;
-    private const float CardSeconds = 4f;
+    private const float WarmupSeconds = 1.5f;
+    private const float SampleSeconds = 5f;
+    private const float CardSeconds = 3.5f;
 
-    private const int MinUsefulBalls = 400;
-
-    /// <summary>
-    /// Beyond this the scan cache itself becomes the bottleneck and we would be measuring the
-    /// harness rather than the mod.
-    /// </summary>
     private const int MaxCachedColumns = 45000;
 
+    // ------------------------------------------------------------------ synthetic motion
+
+    private static bool motionActive = false;
+
     /// <summary>
-    /// The measurement ladder. Each rung adds to the one before it, so the difference between two
-    /// consecutive rows is attributable to exactly what that rung turned on - which bundled
-    /// presets cannot tell you. It also means that if the indicators vanish, the rung where they
-    /// vanish names the culprit.
+    /// Offset applied to the scan centre while a motion phase is running. A slow horizontal orbit
+    /// plus a vertical bob: the orbit forces the incremental rescan to keep finding newly in-range
+    /// columns, and the bob invalidates the vertical cache, which is what the wide-cast option
+    /// targets. Radius is kept small relative to detection range so the scanned area still overlaps
+    /// the camera frustum and the indicators stay on screen.
+    /// </summary>
+    public static Vector3 SyntheticOffset(float range)
+    {
+        if (!motionActive) return Vector3.zero;
+
+        float t = Time.unscaledTime;
+        float r = range * 0.20f;
+        float horizontal = t * (2f * Mathf.PI / 8f);   // one orbit per 8s
+        float vertical = t * (2f * Mathf.PI / 6f);     // one bob per 6s
+
+        return new Vector3(
+            Mathf.Cos(horizontal) * r,
+            Mathf.Sin(vertical) * range * 0.20f,
+            Mathf.Sin(horizontal) * r);
+    }
+
+    // ------------------------------------------------------------------ what gets measured
+
+    /// <summary>
+    /// Cumulative ladder. Consecutive rungs differ by exactly one change, so the delta between two
+    /// rows is attributable to that change - which bundled presets can never tell you. It also
+    /// localizes a rendering failure: the rung where the indicators vanish names the cause.
     /// </summary>
     private static readonly (string label, Action apply)[] Ladder =
     {
-        ("1_baseline",   () => { }),
+        ("1_baseline",    () => { }),
         ("2_renderParam", () => { Tunables.optRenderParams = true; }),
-        ("3_batching",   () => { Tunables.optExactCount = true; Tunables.optBigBatch = true; }),
-        ("4_cpu",        () => { Tunables.optNoAlloc = true; Tunables.optMicro = true; Tunables.optFrameBudget = true; }),
-        ("5_mesh_ico20", () => { Tunables.meshKind = MeshKind.Ico20; }),
-        ("6_opaque",     () => { Tunables.optOpaque = true; }),
-        ("7_unlit",      () => { Tunables.optUnlit = true; }),
-        ("8_billboard",  () => { Tunables.meshKind = MeshKind.Billboard6; Tunables.optWideCast = true; }),
+        ("3_batching",    () => { Tunables.optExactCount = true; Tunables.optBigBatch = true; }),
+        ("4_cpu",         () => { Tunables.optNoAlloc = true; Tunables.optMicro = true; Tunables.optFrameBudget = true; }),
+        ("5_mesh_ico20",  () => { Tunables.meshKind = MeshKind.Ico20; }),
+        ("6_opaque",      () => { Tunables.optOpaque = true; }),
+        ("7_unlit",       () => { Tunables.optUnlit = true; }),
+        ("8_billboard",   () => { Tunables.meshKind = MeshKind.Billboard6; Tunables.optWideCast = true; }),
     };
 
     /// <summary>
-    /// Workload levels, densest first. The run starts at the top and steps down only if the scan
-    /// cache blows past MaxCachedColumns. A previous version escalated *up* and stopped at ~1200
-    /// indicators, which is nowhere near enough load to separate a 768-triangle sphere from a
-    /// 6-triangle billboard - the whole GPU half of the question went unmeasured.
+    /// The three configurations tracked across the density curve. `full` deliberately stops short
+    /// of the unlit shader: a runtime-found URP/Unlit may have had its GPU-instancing variant
+    /// stripped at build time, which renders nothing without erroring, and one suspect option
+    /// must not be allowed to poison the whole curve. Unlit is isolated on the ladder instead.
     /// </summary>
-    private static readonly (float range, float spacing)[] LoadLevels =
+    private static readonly (string label, int throughRung)[] CurveConfigs =
     {
-        (20f, 0.26f),
-        (18f, 0.32f),
-        (14f, 0.40f),
-        (10f, 0.50f),   // stock defaults
+        ("base", 0),   // rung 1 only
+        ("cpu",  3),   // through 4_cpu - pixel-identical to base
+        ("full", 5),   // through 6_opaque - adds mesh and blending, no shader swap
+    };
+
+    /// <summary>Densest first; the run steps down only if the scan cache would blow past its cap.</summary>
+    private static readonly (string name, float range, float spacing)[] Densities =
+    {
+        ("low",  10f, 0.50f),
+        ("med",  15f, 0.35f),
+        ("high", 20f, 0.26f),
     };
 
     private struct SavedSettings
@@ -94,7 +125,6 @@ internal static class Protocol
         PerfLabPlugin.Instance.StartBench(Run());
     }
 
-    /// <summary>Clears the results banner once the player has read it.</summary>
     public static void Dismiss()
     {
         finished = false;
@@ -107,6 +137,8 @@ internal static class Protocol
     {
         PerfLabPlugin.Instance.StopBenchCoroutines();
         Bench.state = Bench.State.Idle;
+        Bench.sampleTick = null;
+        motionActive = false;
         RestoreSettings();
         running = false;
         finished = false;
@@ -160,49 +192,38 @@ internal static class Protocol
         PerfLabPlugin.SetMenuVisibleExternal(false);
         Bench.runId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
 
-        // The measurement only makes sense in Continuous - the other modes hide the indicators
-        // partway through a sample.
         Tunables.mode = Mode.Continuous;
         Tunables.detectConcave = true;
-        // The budget is denominated in hits processed per frame, not milliseconds, so a cheaper
-        // per-hit path does the same amount of work in less time - which is exactly what the
-        // turning phase is meant to expose. Too low a budget and the scanner is invisible.
         Tunables.maxPointsPerFrame = 150;
         Tunables.benchWarmupSeconds = WarmupSeconds;
         Tunables.benchSampleSeconds = SampleSeconds;
 
-        // ---------------------------------------------------------- calibrate
-        stepLabel = "calibrating";
         bigInstruction = "STAND STILL";
-        subInstruction = "Face the densest rock you can see. Finding a workload...";
+        subInstruction = "Face the densest rock you can see. Do not move for the whole run.";
 
-        int chosen = 0;
-        int achievedBalls = 0;
-        for (int i = 0; i < LoadLevels.Length; i++)
+        // Which densities are actually usable here - a very dense level in a huge open cave can
+        // blow the scan cache, at which point we would be measuring the harness.
+        var usable = new List<(string name, float range, float spacing, int balls)>();
+        for (int i = 0; i < Densities.Length; i++)
         {
-            chosen = i;
             Tunables.Apply(Preset.Baseline);
-            Tunables.detectionRange = LoadLevels[i].range;
-            Tunables.gridSpacing = LoadLevels[i].spacing;
-
+            Tunables.detectionRange = Densities[i].range;
+            Tunables.gridSpacing = Densities[i].spacing;
             PerfLabPlugin.Instance.ForceRescan();
             yield return WaitForSettle(6f);
 
-            achievedBalls = PerfLabPlugin.VisibleBallCount;
+            int balls = PerfLabPlugin.VisibleBallCount;
             int columns = PerfLabPlugin.CachedColumnCount;
-            subInstruction = $"range {LoadLevels[i].range:F0} / spacing {LoadLevels[i].spacing:F2}  ->  " +
-                             $"{achievedBalls} indicators, {columns} columns";
+            subInstruction = $"probing {Densities[i].name}: {balls} indicators, {columns} columns";
 
-            // Take the densest level the scan cache can carry.
-            if (columns <= MaxCachedColumns) break;
-            if (i == LoadLevels.Length - 1) break;
+            if (columns <= MaxCachedColumns) usable.Add((Densities[i].name, Densities[i].range, Densities[i].spacing, balls));
+            else PerfLabPlugin.Logger.LogWarning($"[protocol] skipping density {Densities[i].name}: {columns} columns exceeds cap");
         }
 
-        if (achievedBalls < MinUsefulBalls)
+        if (usable.Count == 0 || usable[usable.Count - 1].balls < 300)
         {
             bigInstruction = "TOO SPARSE HERE";
-            subInstruction = $"Only {achievedBalls} indicators even at max density. " +
-                             "Move to a big rock face and press the key again.";
+            subInstruction = "Not enough indicators to measure. Move to a big rock face and press the key again.";
             finished = true;
             yield return Hold(8f);
             RestoreSettings();
@@ -212,52 +233,67 @@ internal static class Protocol
             yield break;
         }
 
+        var heaviest = usable[usable.Count - 1];
         PerfLabPlugin.Logger.LogInfo(
-            $"[protocol] workload: range {Tunables.detectionRange:F0}, spacing {Tunables.gridSpacing:F2}, " +
-            $"{achievedBalls} indicators (level {chosen + 1}/{LoadLevels.Length})");
+            $"[protocol] densities: {string.Join(", ", usable.ConvertAll(u => $"{u.name}={u.balls} balls"))}");
 
-        int totalSteps = Ladder.Length * 2 + 2;
+        int totalSteps = usable.Count * CurveConfigs.Length * 2 + Ladder.Length + 2;
         int stepDone = 0;
         float perStep = WarmupSeconds + SampleSeconds;
-        totalRemaining = totalSteps * perStep + CardSeconds * 3;
+        totalRemaining = totalSteps * perStep + CardSeconds * 4;
 
-        // ---------------------------------------------------------- phase 1: still
-        Bench.phaseLabel = "still";
-        bigInstruction = "PHASE 1 of 3:  STAND STILL";
-        subInstruction = "Do not move. Do not touch the mouse. Watch for when the dots disappear.";
-        yield return Hold(CardSeconds);
-
-        foreach (var rung in Ladder)
+        // ---------------------------------------------------------- phase 1+2: density curve
+        foreach (bool moving in new[] { false, true })
         {
+            motionActive = moving;
+            Bench.phaseLabel = moving ? "curve-moving" : "curve-static";
+
             bigInstruction = "STAND STILL";
-            subInstruction = $"{rung.label}   -   do not move, do not touch the mouse   ({stepDone + 1}/{totalSteps})";
-            yield return RunRung(rung, "still");
-            stepDone++;
-            totalRemaining = (totalSteps - stepDone) * perStep + CardSeconds * 2;
+            subInstruction = moving
+                ? "PHASE 2: the mod now moves the scan area by itself. Still do not move."
+                : "PHASE 1: measuring at three densities. Do not move, do not touch the mouse.";
+            yield return Hold(CardSeconds);
+
+            foreach (var density in usable)
+            {
+                foreach (var config in CurveConfigs)
+                {
+                    string label = $"{density.name}_{config.label}";
+                    subInstruction = $"{label}   ({stepDone + 1}/{totalSteps})   -   stay still";
+
+                    yield return RunConfig(label, Bench.phaseLabel, density.range, density.spacing,
+                                           () => ApplyThroughRung(config.throughRung));
+                    stepDone++;
+                    totalRemaining = (totalSteps - stepDone) * perStep + CardSeconds * 2;
+                }
+            }
         }
 
-        // ---------------------------------------------------------- phase 2: turning
-        Bench.phaseLabel = "turning";
-        bigInstruction = "PHASE 2 of 3:  TURN SLOWLY";
-        subInstruction = "Keep your feet planted. Sweep the mouse left and right, slow and steady.";
+        // ---------------------------------------------------------- phase 3: per-flag ladder
+        motionActive = true;
+        Bench.phaseLabel = "ladder";
+        bigInstruction = "STAND STILL";
+        subInstruction = "PHASE 3: one option at a time. WATCH FOR WHEN THE DOTS DISAPPEAR.";
         yield return Hold(CardSeconds);
 
-        foreach (var rung in Ladder)
+        for (int i = 0; i < Ladder.Length; i++)
         {
-            bigInstruction = "TURN SLOWLY - KEEP FEET PLANTED";
-            subInstruction = $"{rung.label}   -   sweep the camera steadily   ({stepDone + 1}/{totalSteps})";
-            yield return RunRung(rung, "turning");
+            int rung = i;
+            subInstruction = $"{Ladder[i].label}   ({stepDone + 1}/{totalSteps})   -   watch the dots!";
+            yield return RunConfig(Ladder[i].label, "ladder", heaviest.range, heaviest.spacing,
+                                   () => ApplyThroughRung(rung));
             stepDone++;
             totalRemaining = (totalSteps - stepDone) * perStep + CardSeconds;
         }
 
-        // ---------------------------------------------------------- phase 3: FadeAway hitch
-        // FadeAway is the mode actually in use, and it is the only one that runs the full-rescan
-        // coroutine - which is where upstream's dead budget check lives. Neither phase above can
-        // see that bug, because Continuous never calls that code path.
+        // ---------------------------------------------------------- phase 4: FadeAway hitch
+        // FadeAway is the mode actually played in, and it is the only one that runs the full-rescan
+        // coroutine - where upstream's dead budget check lives. Neither phase above can see that
+        // bug, because Continuous never calls that code path.
+        motionActive = false;
         Bench.phaseLabel = "fade-hitch";
-        bigInstruction = "PHASE 3 of 3:  STAND STILL";
-        subInstruction = "Measuring the stutter when the indicator is triggered. Do not move.";
+        bigInstruction = "STAND STILL";
+        subInstruction = "PHASE 4: measuring the stutter when the indicator triggers.";
         yield return Hold(CardSeconds);
 
         Tunables.mode = Mode.FadeAway;
@@ -265,22 +301,23 @@ internal static class Protocol
 
         foreach (bool withFix in new[] { false, true })
         {
-            bigInstruction = "STAND STILL";
-            subInstruction = $"trigger hitch, budget fix {(withFix ? "ON" : "OFF")}   ({stepDone + 1}/{totalSteps})";
+            string label = withFix ? "fade_budgetFIX" : "fade_baseline";
+            subInstruction = $"{label}   ({stepDone + 1}/{totalSteps})   -   watch the 'worst ms' number";
 
             float nextTrigger = 0f;
             Bench.sampleTick = () =>
             {
                 if (Time.unscaledTime < nextTrigger) return;
-                nextTrigger = Time.unscaledTime + 2f;
+                nextTrigger = Time.unscaledTime + 1.5f;
                 PerfLabPlugin.Instance.TriggerFullRescan();
             };
 
-            yield return RunRung((withFix ? "9_fade_budgetfix" : "9_fade_baseline", (Action)(() =>
+            bool fix = withFix;
+            yield return RunConfig(label, "fade-hitch", heaviest.range, heaviest.spacing, () =>
             {
                 Tunables.Apply(Preset.Baseline);
-                Tunables.optFrameBudget = withFix;
-            })), "fade-hitch");
+                Tunables.optFrameBudget = fix;
+            });
 
             Bench.sampleTick = null;
             stepDone++;
@@ -288,11 +325,12 @@ internal static class Protocol
         }
 
         // ---------------------------------------------------------- done
+        motionActive = false;
         RestoreSettings();
         PerfLabPlugin.Instance.ForceRescan();
 
         bigInstruction = "DONE - you can move again";
-        subInstruction = "Results saved to BepInEx/FootholdPerfLab/bench.csv";
+        subInstruction = "Full results in BepInEx/FootholdPerfLab/bench.csv   (Escape to dismiss)";
         stepLabel = "";
         finished = true;
         running = false;
@@ -302,42 +340,31 @@ internal static class Protocol
         PerfLabPlugin.Logger.LogInfo(log.ToString());
     }
 
-    /// <summary>
-    /// Runs one rung. Rungs are cumulative, so each starts from Baseline and replays every rung up
-    /// to and including this one - that way an aborted or reordered run can never leave a rung
-    /// measuring flags it did not mean to enable.
-    /// </summary>
-    private static IEnumerator RunRung((string label, Action apply) rung, string phase)
+    /// <summary>Applies Baseline plus every ladder rung up to and including <paramref name="through"/>.</summary>
+    private static void ApplyThroughRung(int through)
     {
-        stepLabel = $"{phase} / {rung.label}";
+        Tunables.Apply(Preset.Baseline);
+        for (int i = 0; i <= through && i < Ladder.Length; i++) Ladder[i].apply();
+    }
 
-        bool inLadder = false;
-        foreach (var r in Ladder) if (r.label == rung.label) { inLadder = true; break; }
+    private static IEnumerator RunConfig(string label, string phase, float range, float spacing, Action apply)
+    {
+        stepLabel = $"{phase} / {label}";
 
-        yield return Bench.RunOne(rung.label, () =>
+        yield return Bench.RunOne(label, () =>
         {
-            Tunables.Apply(Preset.Baseline);
-
-            if (!inLadder)
-            {
-                // A standalone rung (the fade-hitch pair). Replaying the ladder here would turn
-                // on every flag, since no rung would ever match the label to stop at.
-                rung.apply();
-                return;
-            }
-
-            foreach (var r in Ladder)
-            {
-                r.apply();
-                if (r.label == rung.label) return;
-            }
+            apply();
+            // After the flags, since detection range and spacing are not part of a preset.
+            Tunables.detectionRange = range;
+            Tunables.gridSpacing = spacing;
         });
 
         var res = Bench.lastResult;
         if (res.valid)
         {
-            resultLines.Add($"{phase,-10} {rung.label,-17} {res.avgFps,6:F1} fps  1% low {res.low1Fps,5:F1}  " +
-                            $"worst {res.maxMs,5:F0} ms  {res.avgBalls} balls");
+            resultLines.Add(
+                $"{phase,-13}{label,-16}{res.avgFps,6:F1}fps  mod{res.modCpuMs,6:F2}ms  " +
+                $"worst{res.maxMs,5:F0}ms  {res.avgBalls,6} balls");
         }
     }
 
@@ -355,9 +382,9 @@ internal static class Protocol
     }
 
     /// <summary>
-    /// Waits until the indicator count stops changing. Continuous mode restarts its scan
-    /// coroutine every frame, so "is a scan running" is never stably false - the count settling
-    /// is the only usable signal that the cache has finished filling.
+    /// Waits until the indicator count stops changing. Continuous mode restarts its scan coroutine
+    /// every frame, so "is a scan running" is never stably false - the count settling is the only
+    /// usable signal that the cache has finished filling.
     /// </summary>
     private static IEnumerator WaitForSettle(float timeout)
     {

@@ -320,6 +320,8 @@ public partial class PerfLabPlugin
             return;
         }
 
+        using var _prof = Prof.Measure();
+
         UpdateBallRotation(cam);
 
         try
@@ -360,6 +362,8 @@ public partial class PerfLabPlugin
 
             int count = (i < lastBatch) ? arr.Length : lastFill;
             if (count <= 0) break;
+
+            Prof.drawCallsThisFrame++;
 
             if (Tunables.optExactCount)
             {

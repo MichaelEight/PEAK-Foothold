@@ -8,6 +8,7 @@ namespace FootholdPerfLab;
 public partial class PerfLabPlugin
 {
     internal static int overallTotalCallsLastRender = 0;
+    internal static int totalRaycastsEver = 0;
 
     private readonly List<Rect> _newAreasBuf = new(4);
     private readonly List<Rect> _expiredCacheKeepAreasBuf = new(4);
@@ -53,6 +54,7 @@ public partial class PerfLabPlugin
     private void RemoveBallsInVerticalRay(int xIndex, int zIndex, bool expireCache = true)
     {
         if (!positionCache.TryGetValue((xIndex, zIndex), out var yDict)) return;
+        using var _prof = Prof.Measure();
 
         if (expireCache)
         {
@@ -334,6 +336,7 @@ public partial class PerfLabPlugin
     private void PlaceBallsInVerticalRay(PositionYList yDict, float y, bool onlyInFrustum)
     {
         if (yDict == null) return;
+        using var _prof = Prof.Measure();
 
         foreach (var cachedKey in yDict.list.Values)
         {
@@ -356,6 +359,8 @@ public partial class PerfLabPlugin
 
     private PositionYList CheckCacheMiss(int x, float y, int z)
     {
+        using var _prof = Prof.Measure();
+
         // OPT[wideCast]: upstream casts a band of +/-1.5x range and invalidates as soon as the
         // player is within 1x range of either end, so roughly half a range of vertical travel
         // forces the whole column to be re-cast. In a climbing game you are moving vertically
@@ -422,6 +427,7 @@ public partial class PerfLabPlugin
         for (int i = 0; i < hitcount; i++)
         {
             totalCalls++;
+            totalRaycastsEver++;
 
             RaycastHit raycastHit = _terrainHitBuffer[i];
 
