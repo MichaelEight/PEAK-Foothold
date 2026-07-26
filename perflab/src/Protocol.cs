@@ -138,6 +138,7 @@ internal static class Protocol
         PerfLabPlugin.Instance.StopBenchCoroutines();
         Bench.state = Bench.State.Idle;
         Bench.sampleTick = null;
+        Bench.settleBeforeWarmup = false;
         motionActive = false;
         RestoreSettings();
         running = false;
@@ -197,6 +198,7 @@ internal static class Protocol
         Tunables.maxPointsPerFrame = 150;
         Tunables.benchWarmupSeconds = WarmupSeconds;
         Tunables.benchSampleSeconds = SampleSeconds;
+        Bench.settleBeforeWarmup = true;
 
         bigInstruction = "STAND STILL";
         subInstruction = "Face the densest rock you can see. Do not move for the whole run.";
@@ -326,6 +328,7 @@ internal static class Protocol
 
         // ---------------------------------------------------------- done
         motionActive = false;
+        Bench.settleBeforeWarmup = false;
         RestoreSettings();
         PerfLabPlugin.Instance.ForceRescan();
 

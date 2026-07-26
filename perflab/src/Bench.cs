@@ -40,6 +40,14 @@ internal static class Bench
     /// <summary>Optional per-frame hook while sampling, so a phase can drive the thing it measures.</summary>
     public static Action sampleTick;
 
+    /// <summary>
+    /// Wait for the indicator count to stop changing before the warmup window, instead of relying
+    /// on a fixed warmup. At high density a fixed 1.5s left the cache still filling during the
+    /// sample, so rows meant to be compared ended up with very different indicator counts - the
+    /// comparison was between different amounts of work, not between configurations.
+    /// </summary>
+    public static bool settleBeforeWarmup = false;
+
     public static State state = State.Idle;
     public static string currentLabel = "";
     public static float windowRemaining = 0f;
@@ -157,6 +165,8 @@ internal static class Bench
         PerfLabPlugin.Instance.ForceRescan();
 
         state = State.Warmup;
+        if (settleBeforeWarmup) yield return WaitForBallCountToSettle(10f);
+
         windowRemaining = Tunables.benchWarmupSeconds;
         while (windowRemaining > 0f)
         {
@@ -184,6 +194,37 @@ internal static class Bench
         state = State.Idle;
         WriteRow(label);
         currentLabel = "";
+    }
+
+    /// <summary>
+    /// Polls the indicator count until it stops moving. Continuous mode restarts its scan
+    /// coroutine every frame, so "a scan is running" is never stably false - the count levelling
+    /// off is the only usable signal that the cache has finished filling.
+    /// </summary>
+    private static IEnumerator WaitForBallCountToSettle(float timeout)
+    {
+        float elapsed = 0f;
+        int stable = 0;
+        int previous = -1;
+
+        while (elapsed < timeout)
+        {
+            float wait = 0.25f;
+            while (wait > 0f)
+            {
+                wait -= Time.unscaledDeltaTime;
+                elapsed += Time.unscaledDeltaTime;
+                yield return null;
+            }
+
+            int now = PerfLabPlugin.VisibleBallCount;
+            if (previous >= 0 && Mathf.Abs(now - previous) <= Mathf.Max(10, previous / 20))
+            {
+                if (++stable >= 3) yield break;
+            }
+            else stable = 0;
+            previous = now;
+        }
     }
 
     // ------------------------------------------------------------------ reporting
