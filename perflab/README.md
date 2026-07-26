@@ -1,5 +1,8 @@
 # Foothold PerfLab
 
+> **Results are in — see [FINDINGS.md](FINDINGS.md).** Raw measurement data is in
+> [`results/`](results/). This README documents the harness itself.
+
 An instrumented, side-by-side fork of Foothold **1.6.2** (upstream's `vibes` branch — the version
 actually shipped on Thunderstore, not the 1.6.0 on `main`).
 
