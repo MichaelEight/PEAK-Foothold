@@ -1,0 +1,73 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>FootholdPerfLab</AssemblyName>
+    <Product>Foothold PerfLab</Product>
+    <Version>0.1.0</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>FootholdPerfLab</RootNamespace>
+    <AssemblyTitle>FootholdPerfLab</AssemblyTitle>
+    <RestoreAdditionalProjectSources>
+      https://api.nuget.org/v3/index.json;
+      https://nuget.bepinex.dev/v3/index.json;
+      https://nuget.samboy.dev/v3/index.json
+    </RestoreAdditionalProjectSources>
+    <!-- BepInEx.PluginInfoProps generates MyPluginInfo from these -->
+    <BepInExPluginGuid>Foothold.PerfLab</BepInExPluginGuid>
+    <BepInExPluginName>Foothold PerfLab</BepInExPluginName>
+  </PropertyGroup>
+
+  <!-- ================= PEAK managed-assembly location ================= -->
+  <!-- Override from the CLI with -p:PeakManagedDir=... if yours is elsewhere. -->
+  <PropertyGroup>
+    <PeakManagedDir Condition="'$(PeakManagedDir)' == '' And Exists('E:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed')">E:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed</PeakManagedDir>
+    <PeakManagedDir Condition="'$(PeakManagedDir)' == '' And Exists('C:\Program Files (x86)\Steam\steamapps\common\PEAK\PEAK_Data\Managed')">C:\Program Files (x86)\Steam\steamapps\common\PEAK\PEAK_Data\Managed</PeakManagedDir>
+    <PeakManagedDir Condition="'$(PeakManagedDir)' == '' And Exists('D:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed')">D:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed</PeakManagedDir>
+    <PeakManagedDir Condition="'$(PeakManagedDir)' == '' And Exists('I:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed')">I:\SteamLibrary\steamapps\common\PEAK\PEAK_Data\Managed</PeakManagedDir>
+  </PropertyGroup>
+
+  <Target Name="CheckPeakManagedDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(PeakManagedDir)' == ''"
+           Text="Could not locate PEAK_Data\Managed. Pass -p:PeakManagedDir=&lt;path&gt; to dotnet build." />
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Analyzers" Version="1.*" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Core" Version="5.*" />
+    <PackageReference Include="BepInEx.PluginInfoProps" Version="2.*" />
+    <PackageReference Include="UnityEngine.Modules" Version="6000.0.36" IncludeAssets="compile" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(PeakManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="PhotonUnityNetworking">
+      <HintPath>$(PeakManagedDir)\PhotonUnityNetworking.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.Collections">
+      <HintPath>$(PeakManagedDir)\Unity.Collections.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.Burst">
+      <HintPath>$(PeakManagedDir)\Unity.Burst.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- ================= Deploy straight into the BepInEx profile ================= -->
+  <PropertyGroup>
+    <PerfLabDeployDir Condition="'$(PerfLabDeployDir)' == ''">C:\Users\weryk\AppData\Roaming\Thunderstore Mod Manager\DataFolder\PEAK\profiles\basic\BepInEx\plugins\Local-FootholdPerfLab\</PerfLabDeployDir>
+  </PropertyGroup>
+
+  <Target Name="DeployPerfLab" AfterTargets="Build" Condition="Exists('$(PerfLabDeployDir)')">
+    <Message Text="Deploy -&gt; $(PerfLabDeployDir)$(AssemblyName).dll" Importance="High" />
+    <Copy SourceFiles="$(OutDir)$(AssemblyName).dll" DestinationFolder="$(PerfLabDeployDir)" />
+    <Copy SourceFiles="$(OutDir)$(AssemblyName).pdb" DestinationFolder="$(PerfLabDeployDir)" Condition="Exists('$(OutDir)$(AssemblyName).pdb')" />
+  </Target>
+
+</Project>
