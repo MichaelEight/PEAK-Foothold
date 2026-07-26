@@ -538,6 +538,17 @@ public partial class PerfLabPlugin : BaseUnityPlugin
         benchCoroutine = null;
     }
 
+    /// <summary>
+    /// Fires a full rescan exactly as the activation hotkey would. The benchmark uses this to
+    /// reproduce the trigger stutter without needing the player to press anything.
+    /// </summary>
+    internal void TriggerFullRescan()
+    {
+        if (isVisualizationRunning) return;
+        isVisualizationRunning = true;
+        StartScan(RenderVisualizationCoroutine());
+    }
+
     /// <summary>Drops all scan state so the next scan starts cold. Used between benchmark presets.</summary>
     internal void ForceRescan()
     {

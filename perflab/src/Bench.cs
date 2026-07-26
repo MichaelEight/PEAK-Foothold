@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEngine;
 
@@ -25,7 +26,7 @@ internal static class Bench
     public struct Result
     {
         public bool valid;
-        public float avgFps, low1Fps, avgMs;
+        public float avgFps, low1Fps, avgMs, maxMs;
         public int avgBalls;
     }
 
@@ -35,6 +36,9 @@ internal static class Bench
     /// <summary>Groups the rows of one guided run together in the CSV.</summary>
     public static string runId = "";
     public static string phaseLabel = "";
+
+    /// <summary>Optional per-frame hook while sampling, so a phase can drive the thing it measures.</summary>
+    public static Action sampleTick;
 
     public static State state = State.Idle;
     public static string currentLabel = "";
@@ -94,6 +98,7 @@ internal static class Bench
         {
             captured.Add(ms);
             ballSamples.Add(PerfLabPlugin.VisibleBallCount);
+            sampleTick?.Invoke();
         }
     }
 
@@ -207,7 +212,7 @@ internal static class Bench
         int gcRuns = GC.CollectionCount(0) - captureStartGcCount;
         float moved = Vector3.Distance(captureStartPos, PerfLabPlugin.FocalPoint);
 
-        lastResult = new Result { valid = true, avgFps = avgFps, low1Fps = low1, avgMs = avgMs, avgBalls = avgBalls };
+        lastResult = new Result { valid = true, avgFps = avgFps, low1Fps = low1, avgMs = avgMs, maxMs = maxMs, avgBalls = avgBalls };
 
         lastResultSummary =
             $"{label}: {avgFps:F1} fps avg | 1% low {low1:F1} | {avgMs:F2} ms avg | " +
@@ -272,6 +277,19 @@ internal static class Bench
                 string dir = Path.Combine(Paths.BepInExRootPath, "FootholdPerfLab");
                 Directory.CreateDirectory(dir);
                 csvPath = Path.Combine(dir, "bench.csv");
+
+                // If the column layout changed since the file was created, rows written now would
+                // silently mis-align with the old header. Retire the old file instead.
+                if (File.Exists(csvPath))
+                {
+                    string existing = File.ReadLines(csvPath).FirstOrDefault();
+                    if (existing != CsvHeader)
+                    {
+                        string retired = Path.Combine(dir, "bench-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                        File.Move(csvPath, retired);
+                        PerfLabPlugin.Logger.LogWarning($"[bench] CSV columns changed; previous results moved to {Path.GetFileName(retired)}");
+                    }
+                }
                 if (!File.Exists(csvPath)) File.WriteAllText(csvPath, CsvHeader + Environment.NewLine);
             }
             File.AppendAllText(csvPath, row + Environment.NewLine);
