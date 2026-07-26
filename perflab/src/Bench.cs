@@ -22,6 +22,20 @@ internal static class Bench
 {
     public enum State { Idle, Warmup, Sampling }
 
+    public struct Result
+    {
+        public bool valid;
+        public float avgFps, low1Fps, avgMs;
+        public int avgBalls;
+    }
+
+    /// <summary>Stats from the most recent completed capture, for the guided protocol to report.</summary>
+    public static Result lastResult;
+
+    /// <summary>Groups the rows of one guided run together in the CSV.</summary>
+    public static string runId = "";
+    public static string phaseLabel = "";
+
     public static State state = State.Idle;
     public static string currentLabel = "";
     public static float windowRemaining = 0f;
@@ -122,9 +136,10 @@ internal static class Bench
         sweepIndex = sweepTotal = 0;
     }
 
-    private static IEnumerator RunOne(string label, Action applyPreset)
+    public static IEnumerator RunOne(string label, Action applyPreset)
     {
         currentLabel = label;
+        lastResult = default;
 
         applyPreset?.Invoke();
 
@@ -192,6 +207,8 @@ internal static class Bench
         int gcRuns = GC.CollectionCount(0) - captureStartGcCount;
         float moved = Vector3.Distance(captureStartPos, PerfLabPlugin.FocalPoint);
 
+        lastResult = new Result { valid = true, avgFps = avgFps, low1Fps = low1, avgMs = avgMs, avgBalls = avgBalls };
+
         lastResultSummary =
             $"{label}: {avgFps:F1} fps avg | 1% low {low1:F1} | {avgMs:F2} ms avg | " +
             $"max {maxMs:F1} ms | {avgBalls} balls | {gcRuns} gc | moved {moved:F1} m";
@@ -206,6 +223,8 @@ internal static class Bench
         var sb = new StringBuilder();
         var inv = CultureInfo.InvariantCulture;
         sb.Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", inv)).Append(',');
+        sb.Append(Csv(runId)).Append(',');
+        sb.Append(Csv(phaseLabel)).Append(',');
         sb.Append(Csv(label)).Append(',');
         sb.Append(Csv(PerfLabPlugin.CurrentSceneName)).Append(',');
         sb.Append(Csv(PerfLabPlugin.FocalPoint.ToString("F1"))).Append(',');
@@ -239,7 +258,7 @@ internal static class Bench
     }
 
     private const string CsvHeader =
-        "timestamp,label,scene,position,movedMeters,mode,range,spacing,maxPointsPerFrame,detectConcave," +
+        "timestamp,runId,phase,label,scene,position,movedMeters,mode,range,spacing,maxPointsPerFrame,detectConcave," +
         "scalePercent,alphaPercent," + Tunables.FlagsCsvHeader + ",meshTris,sampleSeconds,frames," +
         "avgFps,low1Fps,low01Fps,avgMs,medianMs,maxMs,avgBalls,maxBalls,cachedColumns," +
         "raycastsLastScan,lastScanMs,netAllocMB,gen0Collections";

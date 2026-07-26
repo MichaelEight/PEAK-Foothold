@@ -28,7 +28,12 @@ public partial class PerfLabPlugin
     {
         if (Input.GetKeyDown(Tunables.menuKey)) SetMenuVisible(!menuVisible);
         if (Input.GetKeyDown(Tunables.hudKey)) hudVisible = !hudVisible;
-        if (Input.GetKeyDown(Tunables.benchKey)) Bench.ToggleSingleRun();
+        if (Input.GetKeyDown(Tunables.benchKey)) Protocol.Toggle();
+        if (Input.GetKeyDown(KeyCode.Escape))
+        {
+            if (Protocol.running) Protocol.Abort("escape pressed");
+            else if (Protocol.finished) Protocol.Dismiss();
+        }
 
         if (menuVisible)
         {
@@ -59,10 +64,83 @@ public partial class PerfLabPlugin
 
     // ------------------------------------------------------------------ IMGUI
 
+    internal static void SetMenuVisibleExternal(bool visible) => SetMenuVisible(visible);
+
+    private static GUIStyle bigStyle;
+    private static GUIStyle subStyle;
+    private static GUIStyle resultStyle;
+    private static Texture2D banner;
+
     private void OnGUI()
     {
+        bool showProtocol = Protocol.running || Protocol.finished;
+        if (!hudVisible && !menuVisible && !showProtocol) return;
+
+        // IMGUI draws in raw pixels with no DPI awareness, so scale the whole thing up rather
+        // than restyling every control. Everything below keeps working in 1080p-ish coordinates.
+        Matrix4x4 savedMatrix = GUI.matrix;
+        GUIUtility.ScaleAroundPivot(Vector2.one * Tunables.EffectiveUiScale, Vector2.zero);
+
+        if (showProtocol) DrawProtocolBanner();
         if (hudVisible) DrawHud();
         if (menuVisible) menuRect = GUILayout.Window(0x5F00D, menuRect, DrawMenuWindow, "Foothold PerfLab");
+
+        GUI.matrix = savedMatrix;
+    }
+
+    /// <summary>
+    /// The guided run's instructions. Deliberately huge and centred: the whole point is that the
+    /// player never has to look at the menu or remember a protocol.
+    /// </summary>
+    private static void DrawProtocolBanner()
+    {
+        if (bigStyle == null)
+        {
+            bigStyle = new GUIStyle(GUI.skin.label) { fontSize = 34, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            subStyle = new GUIStyle(GUI.skin.label) { fontSize = 18, alignment = TextAnchor.MiddleCenter };
+            resultStyle = new GUIStyle(GUI.skin.label) { fontSize = 16, alignment = TextAnchor.UpperLeft, richText = false };
+
+            banner = new Texture2D(1, 1);
+            banner.SetPixel(0, 0, new Color(0f, 0f, 0f, 0.72f));
+            banner.Apply();
+        }
+
+        float w = Screen.width / Tunables.EffectiveUiScale;
+        var box = new Rect(0, 40, w, 130);
+
+        GUI.DrawTexture(box, banner);
+
+        bigStyle.normal.textColor = Protocol.finished ? new Color(0.5f, 1f, 0.5f) : Color.white;
+        GUI.Label(new Rect(0, 50, w, 46), Protocol.bigInstruction, bigStyle);
+
+        subStyle.normal.textColor = new Color(0.85f, 0.85f, 0.85f);
+        GUI.Label(new Rect(0, 96, w, 26), Protocol.subInstruction, subStyle);
+
+        string timing = "";
+        if (Protocol.running)
+        {
+            if (Bench.state == Bench.State.Sampling) timing = $"MEASURING   {Bench.windowRemaining:F0}s";
+            else if (Bench.state == Bench.State.Warmup) timing = $"settling    {Bench.windowRemaining:F0}s";
+            else if (Protocol.stepRemaining > 0f) timing = $"{Protocol.stepRemaining:F0}s";
+
+            if (Protocol.totalRemaining > 0f)
+            {
+                timing += $"      about {Mathf.CeilToInt(Protocol.totalRemaining / 60f)} min left";
+            }
+        }
+        subStyle.normal.textColor = new Color(1f, 0.85f, 0.4f);
+        GUI.Label(new Rect(0, 124, w, 26), timing, subStyle);
+
+        if (Protocol.resultLines.Count > 0)
+        {
+            var panel = new Rect(20, 190, 620, 24 + Protocol.resultLines.Count * 20);
+            GUI.DrawTexture(panel, banner);
+            resultStyle.normal.textColor = Color.white;
+            for (int i = 0; i < Protocol.resultLines.Count; i++)
+            {
+                GUI.Label(new Rect(32, 198 + i * 20, 600, 20), Protocol.resultLines[i], resultStyle);
+            }
+        }
     }
 
     private static void DrawHud()
@@ -78,7 +156,15 @@ public partial class PerfLabPlugin
             hudLines.Add($"mode {Tunables.mode}   range {Tunables.detectionRange:F0}   spacing {Tunables.gridSpacing:F2}   ppf {Tunables.maxPointsPerFrame}");
             hudLines.Add($"balls {VisibleBallCount} (standable {StandableBallCount})   columns {CachedColumnCount}   points {CachedPointCount}");
             hudLines.Add($"raycasts last scan {RaycastsLastRender}   scan {LastScanMs:F1} ms   {(ScanSettled ? "settled" : "scanning")}");
-            hudLines.Add($"alpha {alpha:F2}   opaque {(Tunables.optOpaque && alpha >= 0.999f)}   shader {(Tunables.optUnlit && unlitShaderName != "(none found)" ? unlitShaderName : materialSourceName)}");
+            bool unlitActive = Tunables.optUnlit && unlitShader != null;
+            hudLines.Add($"alpha {alpha:F2}   opaque {(Tunables.optOpaque && alpha >= 0.999f)}   " +
+                         $"shader {(unlitActive ? unlitShaderName : materialSourceName)}   " +
+                         $"unlit available: {(unlitShader != null ? unlitShaderName : "NO")}");
+
+            if (drawErrorCount > 0)
+            {
+                hudLines.Add($"!! DRAW FAILING ({drawErrorCount}x): {lastDrawError}");
+            }
 
             if (Bench.state != Bench.State.Idle)
             {
@@ -160,18 +246,26 @@ public partial class PerfLabPlugin
         Tunables.benchWarmupSeconds = Slider("Warmup seconds", Tunables.benchWarmupSeconds, 0f, 20f, "F0");
         Tunables.benchSampleSeconds = Slider("Sample seconds", Tunables.benchSampleSeconds, 1f, 60f, "F0");
 
+        if (GUILayout.Button($"GUIDED RUN  ({Tunables.benchKey})  - does everything, ~2 min"))
+        {
+            SetMenuVisible(false);
+            Protocol.Toggle();
+        }
+        GUILayout.Label("Picks the workload, runs every preset still and turning, restores your settings.");
+
+        Space();
+        GUILayout.Label("Manual (advanced):");
         GUILayout.BeginHorizontal();
-        if (GUILayout.Button(Bench.state == Bench.State.Idle ? $"Run current ({Tunables.benchKey})" : "Abort"))
+        if (GUILayout.Button(Bench.state == Bench.State.Idle ? "Capture current" : "Abort"))
         {
             Bench.ToggleSingleRun();
         }
-        if (GUILayout.Button("Sweep all presets") && Bench.state == Bench.State.Idle)
+        if (GUILayout.Button("Sweep presets") && Bench.state == Bench.State.Idle)
         {
             SetMenuVisible(false); // the menu itself costs frames - never measure with it open
             Bench.StartSweep(new List<Preset>(sweepPresets));
         }
         GUILayout.EndHorizontal();
-        GUILayout.Label("Stand still and look at a dense cliff face. Sweep runs each preset back to back.");
         GUILayout.Label(Bench.lastResultSummary);
 
         Space();
@@ -188,11 +282,20 @@ public partial class PerfLabPlugin
 
         Space();
 
+        if (drawErrorCount > 0)
+        {
+            GUILayout.Label($"DRAW FAILING ({drawErrorCount}x): {lastDrawError}");
+            if (GUILayout.Button("Clear draw errors")) { drawErrorCount = 0; lastDrawError = ""; }
+            Space();
+        }
+
         GUILayout.BeginHorizontal();
         if (GUILayout.Button("Force full rescan")) ForceRescan();
         if (GUILayout.Button("Save to config")) PushTunablesIntoConfig();
         if (GUILayout.Button("Close")) SetMenuVisible(false);
         GUILayout.EndHorizontal();
+
+        Tunables.uiScale = Snap(Slider($"UI scale (0 = auto, now {Tunables.EffectiveUiScale:F1}x)", Tunables.uiScale, 0f, 4f, "F1"), 0.25f);
 
         GUILayout.Label($"Keys: menu {Tunables.menuKey} | HUD {Tunables.hudKey} | bench {Tunables.benchKey} | " +
                         $"in-game {Tunables.activationKey}");

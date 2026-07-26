@@ -105,6 +105,7 @@ public partial class PerfLabPlugin : BaseUnityPlugin
     private ConfigEntry<KeyCode> cfgHudKey;
     private ConfigEntry<KeyCode> cfgBenchKey;
     private ConfigEntry<bool> cfgHudVisibleOnStart;
+    private ConfigEntry<float> cfgUiScale;
     private ConfigEntry<float> cfgBenchWarmup;
     private ConfigEntry<float> cfgBenchSample;
 
@@ -170,10 +171,12 @@ public partial class PerfLabPlugin : BaseUnityPlugin
             "Honour the per-frame raycast budget during full rescans. Upstream's budget check is dead code (a shadowed local), so Toggle/Trigger/FadeAway scan the whole grid in one frame.");
         cfgOptWideCast = Config.Bind("PerfLab", "Opt WideCast", false, "Cast a taller vertical band per column so the cache survives climbing longer.");
 
-        cfgMenuKey = Config.Bind("PerfLab Keys", "Menu Key", KeyCode.F8, "Opens the live tuning menu.");
-        cfgHudKey = Config.Bind("PerfLab Keys", "HUD Key", KeyCode.F9, "Toggles the performance overlay.");
+        cfgMenuKey = Config.Bind("PerfLab Keys", "Menu Key", KeyCode.F6, "Opens the live tuning menu.");
+        cfgHudKey = Config.Bind("PerfLab Keys", "HUD Key", KeyCode.F7, "Toggles the performance overlay.");
         cfgBenchKey = Config.Bind("PerfLab Keys", "Benchmark Key", KeyCode.F10, "Starts/stops a timed benchmark capture.");
         cfgHudVisibleOnStart = Config.Bind("PerfLab Keys", "HUD Visible On Start", true, "Show the performance overlay immediately at load.");
+        cfgUiScale = Config.Bind("PerfLab Keys", "UI Scale", 0f,
+            new ConfigDescription("Size multiplier for the overlay and menu. 0 = auto from screen height (IMGUI is not DPI aware).", new AcceptableValueRange<float>(0f, 4f)));
 
         cfgBenchWarmup = Config.Bind("PerfLab Bench", "Warmup Seconds", 3f,
             new ConfigDescription("Discarded settling time before each measurement.", new AcceptableValueRange<float>(0f, 30f)));
@@ -211,6 +214,7 @@ public partial class PerfLabPlugin : BaseUnityPlugin
         Tunables.menuKey = cfgMenuKey.Value;
         Tunables.hudKey = cfgHudKey.Value;
         Tunables.benchKey = cfgBenchKey.Value;
+        Tunables.uiScale = cfgUiScale.Value;
         Tunables.benchWarmupSeconds = cfgBenchWarmup.Value;
         Tunables.benchSampleSeconds = cfgBenchSample.Value;
 
@@ -243,6 +247,7 @@ public partial class PerfLabPlugin : BaseUnityPlugin
         cfgOptFrameBudget.Value = Tunables.optFrameBudget;
         cfgOptWideCast.Value = Tunables.optWideCast;
 
+        cfgUiScale.Value = Tunables.uiScale;
         cfgBenchWarmup.Value = Tunables.benchWarmupSeconds;
         cfgBenchSample.Value = Tunables.benchSampleSeconds;
 
@@ -376,11 +381,28 @@ public partial class PerfLabPlugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+
         foreach (var key in new List<(int, int)>(positionCache.Keys))
         {
             RemoveBallsInVerticalRay(key.Item1, key.Item2);
         }
         MeshFactory.Clear();
+
+        // Under a hot reload this instance is torn down and a fresh assembly takes over, so the
+        // materials and meshes we made would otherwise pile up once per reload.
+        if (standableMaterial != null) Destroy(standableMaterial);
+        if (nonStandableMaterial != null) Destroy(nonStandableMaterial);
+        standableMaterial = null;
+        nonStandableMaterial = null;
+
+        // Restore the cursor if the menu happened to be open.
+        if (menuVisible)
+        {
+            menuVisible = false;
+            Cursor.lockState = savedLockState;
+            Cursor.visible = savedCursorVisible;
+        }
     }
 
     private void Update()

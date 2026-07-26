@@ -1,4 +1,6 @@
+using BepInEx;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -93,13 +95,30 @@ public partial class PerfLabPlugin
             return null;
         }
 
-        string[] candidates =
+        var candidates = new List<string>
         {
             Path.Combine(assemblyFolder, "foothold.assetbundle"),
             Path.Combine(assemblyFolder, "Foothold.assetbundle"),
             Path.Combine(assemblyFolder, "foothold"),
             Path.Combine(assemblyFolder, "assets", "foothold.assetbundle"),
         };
+
+        // Under BepInEx ScriptEngine the assembly is hot-loaded from BepInEx/scripts, nowhere
+        // near its own asset bundle, so also sweep the plugin tree.
+        try
+        {
+            foreach (var found in Directory.GetFiles(Paths.PluginPath, "*.assetbundle", SearchOption.AllDirectories))
+            {
+                if (Path.GetFileName(found).IndexOf("foothold", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    candidates.Add(found);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            Logger.LogWarning("Could not scan plugin folder for the asset bundle: " + e.Message);
+        }
 
         foreach (var path in candidates)
         {
@@ -278,10 +297,28 @@ public partial class PerfLabPlugin
 
     // ------------------------------------------------------------------ drawing
 
+    /// <summary>
+    /// Last draw failure, surfaced on the HUD. A silently swallowed exception here looks exactly
+    /// like "the optimization made everything invisible", which is the one thing that must never
+    /// be ambiguous in a measurement harness.
+    /// </summary>
+    internal static string lastDrawError = "";
+    internal static int drawErrorCount = 0;
+    private static string lastLoggedDrawError = "";
+
     private void DrawInstances(Camera cam)
     {
         Mesh mesh = MeshFactory.Get(Tunables.meshKind);
-        if (mesh == null || standableMaterial == null) return;
+        if (mesh == null)
+        {
+            NoteDrawError($"mesh {Tunables.meshKind} failed to build");
+            return;
+        }
+        if (standableMaterial == null)
+        {
+            NoteDrawError("no material");
+            return;
+        }
 
         UpdateBallRotation(cam);
 
@@ -292,7 +329,20 @@ public partial class PerfLabPlugin
         }
         catch (Exception e)
         {
-            Logger.LogError(e);
+            NoteDrawError($"{Tunables.meshKind}/{(Tunables.optUnlit ? unlitShaderName : materialSourceName)}: {e.Message}");
+        }
+    }
+
+    private static void NoteDrawError(string message)
+    {
+        drawErrorCount++;
+        lastDrawError = message;
+        // Log once per distinct message - this runs every frame, and flooding the log would
+        // itself distort the frame times we are trying to measure.
+        if (message != lastLoggedDrawError)
+        {
+            lastLoggedDrawError = message;
+            Logger.LogError("[draw] " + message);
         }
     }
 

@@ -137,9 +137,18 @@ internal static class Tunables
     public static bool optBatchedRays = false;
 
     // ---- dev tool keys ----
-    public static KeyCode menuKey = KeyCode.F8;
-    public static KeyCode hudKey = KeyCode.F9;
+    public static KeyCode menuKey = KeyCode.F6;
+    public static KeyCode hudKey = KeyCode.F7;
     public static KeyCode benchKey = KeyCode.F10;
+
+    /// <summary>
+    /// Multiplier for the IMGUI overlay and menu. 0 means auto: IMGUI draws in raw pixels and
+    /// ignores DPI entirely, so on a 4K display the default font is physically unreadable.
+    /// </summary>
+    public static float uiScale = 0f;
+
+    public static float EffectiveUiScale =>
+        uiScale > 0.05f ? uiScale : Mathf.Clamp(Screen.height / 1080f, 1f, 4f);
 
     // ---- benchmark settings ----
     public static float benchWarmupSeconds = 3f;
